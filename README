@@ -1,0 +1,119 @@
+Modulo3 - Partitioned Hash Join with Duplicates
+OpenMP Implementation
+SPM course a.y. 25/26 — Kazi Sohrab Uddin Titu (715980)
+
+=== Files ===
+
+  src/hashjoin_seq.cpp       Sequential baseline (unchanged from Module 2)
+  src/hashjoin_omp_loop.cpp  OpenMP loop-level parallel implementation
+  src/hashjoin_omp_task.cpp  OpenMP task-based parallel implementation
+  Makefile
+
+=== Build ===
+
+  make
+
+Produces three binaries: hashjoin_seq, hashjoin_omp_loop, hashjoin_omp_task.
+
+To test a specific join schedule for the loop version (default: dynamic):
+
+  make EXTRA_CXXFLAGS="-DOMP_JOIN_SCHEDULE=static"
+  make EXTRA_CXXFLAGS="-DOMP_JOIN_SCHEDULE=guided"
+
+=== Parameters ===
+
+  -nr NR        Number of records in relation R
+  -ns NS        Number of records in relation S
+  -seed SEED    Deterministic seed
+  -max-key K    Keys generated in [0, K)
+  -p P          Number of partitions (power of two)
+  -t T          Number of threads (loop and task versions only)
+  -skew FACTOR  Skewed dataset: 80% of keys in [0, K/FACTOR),
+                20% uniform in [0, K). Default: 1 (uniform).
+
+NOTE on max-key: the partition mapping uses the upper 32 bits of each key
+(multiply-shift hash from Module 1). For keys to distribute across partitions,
+max-key must be >= 2^33 (~8.6e9). Use at least 2^40 for P=256.
+
+=== Correctness checks ===
+
+1. Small-input brute-force check (built in, runs automatically):
+
+   ./hashjoin_seq      -nr 200 -ns 200 -seed 1 -max-key 50  -p 16
+   ./hashjoin_omp_loop -nr 200 -ns 200 -seed 1 -max-key 50  -p 16 -t 4
+   ./hashjoin_omp_task -nr 200 -ns 200 -seed 1 -max-key 50  -p 16 -t 4
+
+   Each binary prints "correctness=PASS" if its output matches the
+   naive O(|R|*|S|) verifier.
+
+   Note: small-input check only runs for skew=1. For skewed datasets,
+   use the cross-implementation comparison below.
+
+2. Cross-implementation comparison (large inputs):
+   Run all three with identical parameters and compare join_count,
+   checksum1, checksum2. They must be equal.
+
+   ./hashjoin_seq      -nr 10000000 -ns 10000000 -seed 42 -max-key 68719476736 -p 256
+   ./hashjoin_omp_loop -nr 10000000 -ns 10000000 -seed 42 -max-key 68719476736 -p 256 -t 8
+   ./hashjoin_omp_task -nr 10000000 -ns 10000000 -seed 42 -max-key 68719476736 -p 256 -t 8
+
+   (max-key = 2^36 = 68719476736)
+
+3. Skewed dataset cross-check:
+
+   ./hashjoin_omp_loop -nr 10000000 -ns 10000000 -seed 42 -max-key 68719476736 -p 256 -t 8 -skew 16
+   ./hashjoin_omp_task -nr 10000000 -ns 10000000 -seed 42 -max-key 68719476736 -p 256 -t 8 -skew 16
+
+   join_count, checksum1, checksum2 must match between loop and task.
+
+=== Performance experiments (spmcluster) ===
+
+Strong scalability — uniform dataset:
+  for T in 1 2 4 8 16 32; do
+    ./hashjoin_omp_loop -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t $T
+    ./hashjoin_omp_task -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t $T
+  done
+
+Strong scalability — skewed dataset (skew factor 16):
+  for T in 1 2 4 8 16 32; do
+    ./hashjoin_omp_loop -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t $T -skew 16
+    ./hashjoin_omp_task -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t $T -skew 16
+  done
+
+Weak scalability — scale NR/NS proportionally with T:
+  for T in 1 2 4 8 16 32; do
+    NR=$((5000000 * T))
+    ./hashjoin_omp_loop -nr $NR -ns $NR -seed 42 -max-key 68719476736 -p 256 -t $T
+    ./hashjoin_omp_task -nr $NR -ns $NR -seed 42 -max-key 68719476736 -p 256 -t $T
+  done
+
+Sequential baseline (for speedup computation):
+  ./hashjoin_seq -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256
+
+=== Skewed dataset design ===
+
+The -skew FACTOR flag controls workload imbalance:
+  - 80% of records have keys in [0, max_key/FACTOR)
+  - 20% have keys uniform in [0, max_key)
+
+With max_key = 2^36 and FACTOR = 16:
+  - Hot keys have upper 32 bits in [0, 2^32/16) = [0, 2^28)
+  - After multiply-shift with P=256: hot keys map to ~16 out of 256 partitions
+  - These 16 partitions receive ~80% of the records, the remaining 240 receive ~20%
+  - This creates a ~50x size imbalance between the largest and smallest partitions
+
+=== Loop schedule comparison (loop version only) ===
+
+To compare schedule strategies under skewed workload:
+
+  make clean
+  make EXTRA_CXXFLAGS="-DOMP_JOIN_SCHEDULE=static"
+  ./hashjoin_omp_loop -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t 8 -skew 16
+
+  make clean
+  make EXTRA_CXXFLAGS="-DOMP_JOIN_SCHEDULE=dynamic"
+  ./hashjoin_omp_loop -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t 8 -skew 16
+
+  make clean
+  make EXTRA_CXXFLAGS="-DOMP_JOIN_SCHEDULE=guided"
+  ./hashjoin_omp_loop -nr 20000000 -ns 20000000 -seed 42 -max-key 68719476736 -p 256 -t 8 -skew 16
